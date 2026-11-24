@@ -40,6 +40,11 @@ function resetHooks(seed) {
 }
 
 // ---- 加载客户端 bundle ----
+const rpcRequests = []
+globalThis.fetch = async (_url, options) => {
+  rpcRequests.push(JSON.parse(options.body))
+  return { json: async () => ({ ok: true, kind: 'text', content: 'artifact', size: 8, mtime: 1 }) }
+}
 globalThis.window = {}
 let loadedFactory = null
 globalThis.window.__ModuleLoader__ = { load: (spec) => { loadedFactory = spec.factory } }
@@ -61,9 +66,15 @@ const registered = []
 const sidebarRight = { openResource: () => 'official sidebar' }
 const documentListeners = {}
 globalThis.document = {
-  addEventListener: (type, listener, capture) => { documentListeners[type] = { listener, capture } },
+  querySelectorAll: () => [],
+  addEventListener: (type, listener, capture) => {
+    documentListeners[type] = documentListeners[type] || []
+    documentListeners[type].push({ listener, capture })
+  },
   removeEventListener: (type, listener) => {
-    if (documentListeners[type] && documentListeners[type].listener === listener) delete documentListeners[type]
+    if (documentListeners[type]) {
+      documentListeners[type] = documentListeners[type].filter((entry) => entry.listener !== listener)
+    }
   },
 }
 const layoutCalls = []
@@ -117,12 +128,16 @@ const trackerProps = {
 }
 const sessionTrackerElement = sessionTracker.renderFn(trackerProps)
 const blankTrackerElement = blankSessionTracker.renderFn(trackerProps)
-if (sessionTrackerElement.type(sessionTrackerElement.props) !== null ||
-    blankTrackerElement.type(blankTrackerElement.props) !== null) {
-  throw new Error('session scope trackers must not render an additional UI entry')
+if (!sessionTrackerElement || typeof sessionTrackerElement.type !== 'function') {
+  throw new Error('session tracker must provide the hidden official-entry fallback')
 }
-const officialExpand = documentListeners.click
+if (blankTrackerElement.type(blankTrackerElement.props) !== null) {
+  throw new Error('blank-session tracker must only track scope and render no additional UI entry')
+}
+const officialExpand = documentListeners.click && documentListeners.click[0]
 if (!officialExpand || officialExpand.capture !== true) throw new Error('official rightbar click must be intercepted in capture phase')
+const presentedFilePreview = documentListeners.click && documentListeners.click[1]
+if (!presentedFilePreview || presentedFilePreview.capture !== true) throw new Error('current Harness artifact cards must be captured directly')
 let prevented = false
 let stopped = false
 const expandEvent = {
@@ -166,6 +181,23 @@ officialExpand.listener(expandEvent)
 if (layoutCalls.length !== 3 || layoutCalls[2][0] !== 'openRightbar') {
   throw new Error('official rightbar button must reopen after the explorer closes')
 }
+let presentedPrevented = false
+let presentedStopped = false
+const presentedCard = {
+  querySelector: () => ({ getAttribute: () => '/tmp/demo/artifact.py' }),
+}
+const presentedTarget = {
+  closest: (selector) => selector === '[data-presented-file]' ? presentedCard : null,
+}
+presentedFilePreview.listener({
+  button: 0,
+  target: presentedTarget,
+  preventDefault: () => { presentedPrevented = true },
+  stopPropagation: () => { presentedStopped = true },
+})
+if (!presentedPrevented || !presentedStopped) throw new Error('presented-file click must suppress the official callback')
+const presentedRead = rpcRequests.find((request) => request.action === 'read' && request.args.path === '/tmp/demo/artifact.py')
+if (!presentedRead) throw new Error('presented-file click must read through the soup preview store')
 delete globalThis.document
 
 // 渲染辅助：goalRender 返回 { type: GoalDock, props }，递归调用直到得到原生 DOM 元素树
@@ -449,12 +481,25 @@ if (!clientSource.includes('setFrameWidth(DETAILS_DEFAULT)')) throw new Error('r
 if (!clientSource.includes("slots.inject('rightbar'")) throw new Error('dsh-soup must replace the official rightbar occupant')
 if (!clientSource.includes("name: 'rightbar', priority: -1")) throw new Error('rightbar replacement must have lower priority than the official occupant')
 if (!clientSource.includes("slots.inject('rightbar'") || !clientSource.includes("create(PreviewOverlay)")) throw new Error('rightbar replacement must keep the blank-session preview overlay')
-if (!clientSource.includes('layout.openRightbar(true, false)')) throw new Error('rightbar toggle must use the 0.1.5 layout API')
+if (!clientSource.includes('layout.openRightbar(presentation.track, presentation.fullscreen)')) throw new Error('rightbar toggle must use the adaptive 0.1.5 layout API')
 if (!clientSource.includes('layout.closeRightbar()')) throw new Error('rightbar close must use the 0.1.5 layout API')
 if (!clientSource.includes('[data-sidebar-right-expand]')) throw new Error('official rightbar expand button must be unified with dsh-soup')
 if (!clientSource.includes('stopImmediatePropagation')) throw new Error('official rightbar action must be intercepted')
-if (!stylesSource.includes('body:has(.expl-panel[data-dsh-soup-rightbar="1"][data-dsh-soup-open="1"]) [data-sidebar-right-expand]{display:none!important;}')) {
-  throw new Error('official rightbar expand control must hide only while the explorer is open')
+if (stylesSource.includes('data-sidebar-right-expand]{display:none')) {
+  throw new Error('official rightbar entry must always remain visible')
+}
+if (!clientSource.includes('rightbarPanelIsVisible(panel, width, height)')
+  || !clientSource.includes('// The official entry returns null')) {
+  throw new Error('official rightbar entry must toggle and repair stale expanded state')
+}
+if (!clientSource.includes("data-dsh-soup-fullscreen") || !clientSource.includes('rightbarPresentationForTarget')) {
+  throw new Error('narrow rightbar opening must use fullscreen presentation')
+}
+if (!clientSource.includes('syncRightbarEntryState') || !clientSource.includes('sidebarRightService.toggleExpanded()')) {
+  throw new Error('official rightbar expanded-state repair is missing')
+}
+if (!clientSource.includes('RightbarEntryFallback') || !clientSource.includes('data-sidebar-right-expand')) {
+  throw new Error('missing persistent fallback for an omitted official rightbar entry')
 }
 if (stylesSource.includes('[data-sidebar-right-expand-placeholder]{display:none!important;}')) throw new Error('official rightbar placeholder must remain available')
 if (clientSource.includes("id: 'dsh-soup-toggle'") || clientSource.includes("id: 'dsh-soup-hero-toggle'")) throw new Error('duplicate dsh-soup rightbar buttons must not be registered')
