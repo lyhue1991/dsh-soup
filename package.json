@@ -1,13 +1,13 @@
 {
   "name": "@lyhue1991/dsh-soup",
   "description": "dsh 体验增强四件套 = Jupyter风格SideBar + 中央文件预览Tab + 多行GoalBar + 实时Token流速徽标",
-  "version": "0.7.6",
+  "version": "0.8.0",
   "type": "module",
   "main": "lib/index.js",
   "scripts": {
     "build": "esbuild lib/client.entry.js --bundle --format=iife --platform=browser --target=es2020 --outfile=lib/client.js",
     "prepublishOnly": "npm run build",
-    "test": "npm run build && node --test test/client-goal.spec.mjs test/file-search.spec.mjs test/file-address-bridge.spec.mjs test/html-preview.spec.mjs test/host.spec.mjs"
+    "test": "npm run build && node --test test/client-goal.spec.mjs test/file-search.spec.mjs test/file-address-bridge.spec.mjs test/html-preview.spec.mjs test/host.spec.mjs test/trash.spec.mjs"
   },
   "exports": {
     ".": "./lib/index.js",

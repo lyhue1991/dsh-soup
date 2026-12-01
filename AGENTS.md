@@ -37,7 +37,8 @@ lib/
     ├── file-view.js       读/写/重命名/删除 + 文本截断常量
     ├── resources.js       图片与 HTML 同目录资源的 HTTP 路由
     ├── speed.js           llm/stream 吞吐跟踪器
-    └── system.js          跨平台系统打开 / 废纸篓
+    ├── system.js          跨平台系统打开 / 废纸篓（win/mac 走系统命令）
+    └── trash.js           Linux 废纸篓原生实现（freedesktop Trash 规范，零外部依赖）
 ```
 
 ### 关键架构约定

@@ -7,6 +7,8 @@ import { join } from 'node:path'
 // 临时工作区：真实 node:fs 验证 move/create/upload + 路径围栏
 const WORK = join(tmpdir(), 'dsh-soup-smoke-' + process.pid + '-' + Date.now())
 await mkdir(WORK, { recursive: true })
+// Linux 废纸篓为原生实现：把 XDG_DATA_HOME 指到临时目录，避免污染真实回收站（mac/win 无影响）
+process.env.XDG_DATA_HOME = join(WORK, '.xdg-data')
 
 let captured = null
 let dlCaptured = null
@@ -121,12 +123,19 @@ if (!l1.body.ok) throw new Error('list fail: ' + JSON.stringify(l1.body))
 const names = l1.body.entries.map((e) => e.name).sort()
 if (names.join(',') !== 'bin.dat,renamed.txt,subdir') throw new Error('list mismatch: ' + names.join(','))
 
-// ---- open / trash：走 subprocess（平台分支命令） ----
+// ---- open 走 subprocess；trash：Linux 原生实现（不 spawn），win/mac 走 subprocess ----
 const o1 = await call({ action: 'open', args: { path: join(WORK, 'renamed.txt') } })
 if (!o1.body.ok) throw new Error('open fail: ' + JSON.stringify(o1.body))
 if (spawned.length === 0) throw new Error('open should spawn a command')
+const spawnsBeforeTrash = spawned.length
 const t1 = await call({ action: 'trash', args: { path: join(WORK, 'renamed.txt') } })
 if (!t1.body.ok) throw new Error('trash fail: ' + JSON.stringify(t1.body))
+if (process.platform === 'linux') {
+  if (spawned.length !== spawnsBeforeTrash) throw new Error('linux trash must NOT shell out to gio/trash')
+  if (await stat(join(WORK, 'renamed.txt')).then(() => true, () => false)) throw new Error('linux trash must remove the original')
+  const info = await readFile(join(WORK, '.xdg-data', 'Trash', 'info', 'renamed.txt.trashinfo'), 'utf8')
+  if (!info.startsWith('[Trash Info]\nPath=')) throw new Error('linux trash must write a trashinfo')
+}
 
 // ---- 请求门：跨源 Origin / 非 JSON content-type / 缺自定义头 / 方法 ----
 const gOrigin = await call({ action: 'root', args: {} }, {
