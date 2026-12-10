@@ -66,6 +66,7 @@ const registered = []
 const sidebarRight = { openResource: () => 'official sidebar' }
 const documentListeners = {}
 globalThis.document = {
+  querySelector: () => ({}),
   querySelectorAll: () => [],
   addEventListener: (type, listener, capture) => {
     documentListeners[type] = documentListeners[type] || []
@@ -99,6 +100,7 @@ const ctx = {
   inject: (names, callback) => {
     if (names.length === 1 && names[0] === 'sidebarRight') callback({ sidebarRight })
   },
+  get: name => name === 'sidebarRight' ? sidebarRight : undefined,
   // i18n stub：register 吸收词典；bind 返回翻译函数（返回 key 本身，
   // 断言即可验证「组件走 T('key') 而非硬编码中文」的接线）
   locale: { register: () => {}, bind: () => (key) => key },
@@ -128,9 +130,9 @@ const trackerProps = {
 }
 const sessionTrackerElement = sessionTracker.renderFn(trackerProps)
 const blankTrackerElement = blankSessionTracker.renderFn(trackerProps)
-if (!sessionTrackerElement || typeof sessionTrackerElement.type !== 'function') {
-  throw new Error('session tracker must provide the hidden official-entry fallback')
-}
+if (sessionTrackerElement !== null) throw new Error('session tracker should only track the active scope')
+const legacyEntry = registered.find(({ reg }) => reg.id === 'dsh-soup-legacy-entry')
+if (!legacyEntry) throw new Error('a host without native tabs must keep the fallback entry')
 if (blankTrackerElement.type(blankTrackerElement.props) !== null) {
   throw new Error('blank-session tracker must only track scope and render no additional UI entry')
 }
@@ -177,9 +179,10 @@ const closedPanelElement = panelComponent.type(panelComponent.props)
 if (closedPanelElement.props['data-dsh-soup-open'] !== '0') {
   throw new Error('closed rightbar must allow the official expand icon to reappear')
 }
-officialExpand.listener(expandEvent)
+resetHooks([[true, () => {}]])
+legacyEntry.renderFn(trackerProps).props.onClick({ preventDefault() {}, stopPropagation() {} })
 if (layoutCalls.length !== 3 || layoutCalls[2][0] !== 'openRightbar') {
-  throw new Error('official rightbar button must reopen after the explorer closes')
+  throw new Error('the legacy fallback button must reopen the file tree')
 }
 let presentedPrevented = false
 let presentedStopped = false
@@ -198,6 +201,90 @@ presentedFilePreview.listener({
 if (!presentedPrevented || !presentedStopped) throw new Error('presented-file click must suppress the official callback')
 const presentedRead = rpcRequests.find((request) => request.action === 'read' && request.args.path === '/tmp/demo/artifact.py')
 if (!presentedRead) throw new Error('presented-file click must read through the soup preview store')
+// Native hosts share the rightbar without preferences, even when their
+// services become available only after the client plugin starts.
+for (const startsReady of [true, false]) {
+  const nativeDefinitions = []
+  const nativeSlots = []
+  const nativeCalls = []
+  const nativeOpenResource = () => 'native'
+  const nativeOpenResourceIn = () => 'native session'
+  const nativeService = {
+    openResource: nativeOpenResource,
+    openResourceIn: nativeOpenResourceIn,
+    openTab: (...args) => nativeCalls.push(args),
+  }
+  const registry = {
+    register: definition => {
+      nativeDefinitions.push(definition)
+      return () => nativeDefinitions.splice(nativeDefinitions.indexOf(definition), 1)
+    },
+  }
+  const services = { sidebarRightTabs: registry, sidebarRight: nativeService }
+  let publishNative
+  let disposeNative
+  const nativeCtx = {
+    ...ctx,
+    get: name => startsReady ? services[name] : undefined,
+    slots: {
+      inject: (_name, callback) => callback(),
+      register: (reg, renderFn) => {
+        const entry = { reg, renderFn }
+        nativeSlots.push(entry)
+        return () => nativeSlots.splice(nativeSlots.indexOf(entry), 1)
+      },
+    },
+    inject: (names, callback) => {
+      if (names.length === 2) {
+        publishNative = () => { disposeNative = callback(services) }
+        if (startsReady) publishNative()
+      } else if (names[0] === 'sidebarRight') {
+        callback({ sidebarRight: nativeService })
+      }
+    },
+  }
+  const nativeModule = loadedFactory((name) => {
+    if (name === 'react') return React
+    throw new Error('optional import: ' + name)
+  })
+  documentListeners.click = []
+  nativeModule.apply(nativeCtx)
+  if (!startsReady) {
+    if (!nativeSlots.some(({ reg }) => reg.name === 'rightbar') || nativeService.openResource === nativeOpenResource) {
+      throw new Error('the fallback should work before native services are provided')
+    }
+    publishNative()
+  }
+  if (nativeSlots.some(({ reg }) => ['rightbar', 'details', 'settings.general.item'].includes(reg.name)
+    || reg.id === 'dsh-soup-legacy-entry')) {
+    throw new Error('the native rightbar must not require a setting or keep legacy ownership')
+  }
+  const [definition] = nativeDefinitions
+  const body = nativeSlots.find(({ reg }) => reg.name === 'sidebar.right.pane.tab' && reg.key === definition?.id)
+  if (definition?.kind !== 'dsh-soup:explorer' || !body || !nativeSlots.some(({ reg }) => reg.name === 'shell.overlay')) {
+    throw new Error('native mode must provide the file tree and the preview fallback')
+  }
+  if (documentListeners.click.length !== 1) throw new Error('native mode must leave the host expand action alone')
+  if (nativeService.openResource !== nativeOpenResource || nativeService.openResourceIn !== nativeOpenResourceIn) {
+    throw new Error('native mode must leave the host resource opener alone')
+  }
+  resetHooks([])
+  const nativePanel = body.renderFn({ useTabInfo: () => ({ tab: { visible: true } }), ...trackerProps })
+  const panel = nativePanel.type(nativePanel.props)
+  if (panel.props['data-dsh-soup-explorer'] !== '' || findAria(panel, 'explorer.closePanel')) {
+    throw new Error('native explorer layout belongs to the host')
+  }
+  const entry = nativeSlots.find(({ reg }) => reg.id === 'dsh-soup-open-explorer').renderFn()
+  entry.props.onClick()
+  if (JSON.stringify(nativeCalls) !== JSON.stringify([['dsh-soup:explorer', { revealIfOpened: true }]])) {
+    throw new Error('the shortcut must open or reveal only the Soup tab')
+  }
+  disposeNative()
+  if (nativeDefinitions.length || nativeSlots.some(({ reg }) => reg.id === 'dsh-soup-open-explorer'
+    || ['sidebar.right.pane.tab', 'shell.overlay'].includes(reg.name))) {
+    throw new Error('native service teardown must release the tab, shortcut and overlay')
+  }
+}
 delete globalThis.document
 
 // 渲染辅助：goalRender 返回 { type: GoalDock, props }，递归调用直到得到原生 DOM 元素树
