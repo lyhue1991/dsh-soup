@@ -1,5 +1,5 @@
 // dsh-soup 客户端渲染测试：
-// 验证原生右栏标签注册与多行 GoalBar
+// 验证官方右侧栏入口接管与多行 GoalBar
 // （复用原生 goal projection + 动作动词）的展示与按钮状态机。
 // 测试场景：active / paused / blocked / 无目标 / 已完成 / 编辑态。
 import { readFileSync } from 'node:fs'
@@ -63,10 +63,10 @@ const factoryModule = loadedFactory((name) => {
 
 // apply 注册 goal dock 到 slots
 const registered = []
-const definitions = []
-let provideSidebarTabs
+const sidebarRight = { openResource: () => 'official sidebar' }
 const documentListeners = {}
 globalThis.document = {
+  querySelector: () => ({}),
   querySelectorAll: () => [],
   addEventListener: (type, listener, capture) => {
     documentListeners[type] = documentListeners[type] || []
@@ -78,20 +78,27 @@ globalThis.document = {
     }
   },
 }
+const layoutCalls = []
 const ctx = {
   slots: {
-    inject: (_name, cb) => cb(),
+    inject: (name, cb) => cb(),
     register: (reg, renderFn) => {
-      const entry = { reg, renderFn }
-      registered.push(entry)
-      return () => registered.splice(registered.indexOf(entry), 1)
+      registered.push({ reg, renderFn })
+      return () => {}
     },
+  },
+  layout: {
+    isOpen: () => false,
+    openRightbar: (...args) => layoutCalls.push(['openRightbar', ...args]),
+    closeRightbar: (...args) => layoutCalls.push(['closeRightbar', ...args]),
   },
   sessions: { binding: () => ({ session: { projections: { faceOf: () => undefined } } }) },
   remote: { goals: { edit: () => Promise.resolve({ ok: true }), pause: () => Promise.resolve({ ok: true }), resume: () => Promise.resolve({ ok: true }), clear: () => Promise.resolve({ ok: true }) } },
   timer: { interval: () => () => {} },
+  // sidebarRight 属于动态提供服务；模拟宿主在 apply 后把它交给 soup，
+  // 确保产物文件桥接不依赖一次性的反射轮询。
   inject: (names, callback) => {
-    if (names.length === 1 && names[0] === 'sidebarRightTabs') provideSidebarTabs = callback
+    if (names.length === 1 && names[0] === 'sidebarRight') callback({ sidebarRight })
   },
   // i18n stub：register 吸收词典；bind 返回翻译函数（返回 key 本身，
   // 断言即可验证「组件走 T('key') 而非硬编码中文」的接线）
@@ -101,52 +108,80 @@ const ctx = {
 const applyFn = factoryModule.apply || factoryModule.default
 if (applyFn) applyFn(ctx)
 else throw new Error('apply not found')
-if (!provideSidebarTabs || registered.some(({ reg }) => reg.name === 'sidebar.right.pane.tab')) {
-  throw new Error('explorer registration must wait for the native tab registry')
-}
-const disposeExplorer = provideSidebarTabs({ sidebarRightTabs: {
-  register: (definition) => {
-    definitions.push(definition)
-    return () => definitions.splice(definitions.indexOf(definition), 1)
-  },
-} })
+if (!sidebarRight.__dshSoupFileBridge) throw new Error('file resource bridge must subscribe to sidebarRight service injection')
 
 const goalReg = registered.find((r) => r.reg && r.reg.id === 'goal')
 if (!goalReg) throw new Error('goal dock not registered')
 if (goalReg.reg.locale !== 'goal') throw new Error('goal dock must use native goal locale')
 const goalRender = goalReg.renderFn
 
-// ---- 原生资源管理器标签与现有中央预览 ----
-if (registered.some(({ reg }) => reg.name === 'rightbar' || reg.name === 'details')) {
-  throw new Error('Soup must preserve the host rightbar')
+// ---- 资源管理器入口：沿用宿主默认右侧栏按钮 ----
+if (registered.some((r) => r.reg && (r.reg.id === 'dsh-soup-toggle' || r.reg.id === 'dsh-soup-hero-toggle'))) {
+  throw new Error('explorer must not register duplicate session-header or blank-session buttons')
 }
-const [explorer] = definitions
-const explorerBody = registered.find(({ reg }) => reg.name === 'sidebar.right.pane.tab' && reg.key === explorer?.id)
-if (explorer?.kind !== 'dsh-soup:explorer' || !explorer.guide?.[0]?.id || !explorerBody) {
-  throw new Error('Soup explorer needs its own native tab and matching body')
-}
-const panel = explorerBody.renderFn({ useTabInfo: () => ({ tab: { visible: true } }) })
-const hiddenPanel = explorerBody.renderFn({ useTabInfo: () => ({ tab: { visible: false } }) })
-if (!('data-dsh-soup-explorer' in panel.props) || hiddenPanel !== null) {
-  throw new Error('explorer body must follow native tab visibility')
-}
-disposeExplorer()
-if (definitions.length || registered.includes(explorerBody)) throw new Error('explorer lifecycle must release both registrations')
+const sessionTracker = registered.find((r) => r.reg && r.reg.id === 'dsh-soup-session-tracker')
+const blankSessionTracker = registered.find((r) => r.reg && r.reg.id === 'dsh-soup-blank-session-tracker')
+if (!sessionTracker || !blankSessionTracker) throw new Error('closed-rightbar session tracking must remain mounted')
 const trackerProps = {
   sessionId: 's1',
   session: { blank: true, composerPhase: 'blank' },
   useSessions: (selector) => selector({ byId: { s1: { cwd: '/tmp/demo' } } }),
 }
-const sessionTracker = registered.find(({ reg }) => reg.id === 'dsh-soup-session-tracker')
-const blankTracker = registered.find(({ reg }) => reg.id === 'dsh-soup-blank-session-tracker')?.renderFn(trackerProps)
-if (sessionTracker?.renderFn(trackerProps) !== null || blankTracker?.type(blankTracker.props) !== null) {
-  throw new Error('session trackers must remain mounted without replacing the entry button')
+const sessionTrackerElement = sessionTracker.renderFn(trackerProps)
+const blankTrackerElement = blankSessionTracker.renderFn(trackerProps)
+if (!sessionTrackerElement || typeof sessionTrackerElement.type !== 'function') {
+  throw new Error('session tracker must provide the hidden official-entry fallback')
 }
-if (!registered.some(({ reg }) => reg.name === 'shell.overlay' && reg.id === 'dsh-soup-preview')) {
-  throw new Error('preview fallback must mount independently of the rightbar')
+if (blankTrackerElement.type(blankTrackerElement.props) !== null) {
+  throw new Error('blank-session tracker must only track scope and render no additional UI entry')
 }
-const [presentedFilePreview, extraClick] = documentListeners.click || []
-if (!presentedFilePreview?.capture || extraClick) throw new Error('only the artifact card preview should use a capture listener')
+const officialExpand = documentListeners.click && documentListeners.click[0]
+if (!officialExpand || officialExpand.capture !== true) throw new Error('official rightbar click must be intercepted in capture phase')
+const presentedFilePreview = documentListeners.click && documentListeners.click[1]
+if (!presentedFilePreview || presentedFilePreview.capture !== true) throw new Error('current Harness artifact cards must be captured directly')
+let prevented = false
+let stopped = false
+const expandEvent = {
+  target: { closest: (selector) => selector === '[data-sidebar-right-expand]' ? {} : null },
+  preventDefault: () => { prevented = true },
+  stopImmediatePropagation: () => { stopped = true },
+}
+officialExpand.listener(expandEvent)
+if (!prevented || !stopped) throw new Error('official rightbar click must suppress the native action')
+if (layoutCalls.length !== 1 || layoutCalls[0][0] !== 'openRightbar' || layoutCalls[0][1] !== true || layoutCalls[0][2] !== false) {
+  throw new Error('official rightbar button must open the dsh-soup surface through layout')
+}
+const rightbarReg = registered.find((r) => r.reg && r.reg.name === 'rightbar')
+if (!rightbarReg) throw new Error('dsh-soup rightbar surface must be registered')
+const rightbarRoot = rightbarReg.renderFn(trackerProps)
+const panelComponent = rightbarRoot.children[0]
+const panelElement = panelComponent.type(panelComponent.props)
+if (panelElement.props['data-dsh-soup-rightbar'] !== '1' || panelElement.props['data-dsh-soup-open'] !== '1') {
+  throw new Error('open rightbar must mark its panel so the official expand icon hides')
+}
+function findAria(node, label) {
+  if (!node || typeof node !== 'object') return null
+  if (node.props && node.props['aria-label'] === label) return node
+  for (const child of node.children || []) {
+    const found = findAria(child, label)
+    if (found) return found
+  }
+  return null
+}
+const closeExplorer = findAria(panelElement, 'explorer.closePanel')
+if (!closeExplorer) throw new Error('explorer rightbar must have a close control')
+closeExplorer.props.onClick({ currentTarget: { parentElement: null } })
+if (layoutCalls.length !== 2 || layoutCalls[1][0] !== 'closeRightbar') {
+  throw new Error('explorer close control must close the rightbar layout')
+}
+const closedPanelElement = panelComponent.type(panelComponent.props)
+if (closedPanelElement.props['data-dsh-soup-open'] !== '0') {
+  throw new Error('closed rightbar must allow the official expand icon to reappear')
+}
+officialExpand.listener(expandEvent)
+if (layoutCalls.length !== 3 || layoutCalls[2][0] !== 'openRightbar') {
+  throw new Error('official rightbar button must reopen after the explorer closes')
+}
 let presentedPrevented = false
 let presentedStopped = false
 const presentedCard = {
@@ -164,6 +199,75 @@ presentedFilePreview.listener({
 if (!presentedPrevented || !presentedStopped) throw new Error('presented-file click must suppress the official callback')
 const presentedRead = rpcRequests.find((request) => request.action === 'read' && request.args.path === '/tmp/demo/artifact.py')
 if (!presentedRead) throw new Error('presented-file click must read through the soup preview store')
+// Exercise the alternative mode with a fresh plugin instance after a reload.
+const preferences = new Map()
+window.localStorage = {
+  getItem: key => preferences.get(key) ?? null,
+  setItem: (key, value) => preferences.set(key, value),
+}
+const nativeDefinitions = []
+const nativeSlots = []
+const nativeOpenResource = () => 'native'
+const nativeOpenResourceIn = () => 'native session'
+const nativeService = { openResource: nativeOpenResource, openResourceIn: nativeOpenResourceIn }
+const registry = {
+  register: definition => {
+    nativeDefinitions.push(definition)
+    return () => nativeDefinitions.splice(nativeDefinitions.indexOf(definition), 1)
+  },
+}
+const settings = registered.find(({ reg }) => reg.id === 'dsh-soup-native-rightbar')
+const nativeCtx = {
+  ...ctx,
+  get: key => key === 'sidebarRightTabs' ? registry : undefined,
+  slots: {
+    inject: (_name, callback) => callback(),
+    register: (reg, renderFn) => {
+      const entry = { reg, renderFn }
+      nativeSlots.push(entry)
+      return () => nativeSlots.splice(nativeSlots.indexOf(entry), 1)
+    },
+  },
+  inject: (names, callback) => {
+    if (names[0] === 'sidebarRightTabs') return callback({ sidebarRightTabs: registry })
+    if (names[0] === 'sidebarRight') return callback({ sidebarRight: nativeService })
+  },
+}
+// Settings persist the choice and leave the running legacy registrations alone.
+resetHooks([])
+const checkbox = settings.renderFn().children[0].children[0]
+if (checkbox.props.checked || !checkbox.props.disabled) throw new Error('legacy default must stay enabled when native tabs are unavailable')
+preferences.set('dsh-soup.nativeRightbar', '1')
+const nativeModule = loadedFactory((name) => {
+  if (name === 'react') return React
+  throw new Error('optional import: ' + name)
+})
+documentListeners.click = []
+nativeModule.apply(nativeCtx)
+if (nativeSlots.some(({ reg }) => reg.name === 'rightbar' || reg.name === 'details')) {
+  throw new Error('native mode must preserve the host rightbar')
+}
+const [nativeDefinition] = nativeDefinitions
+const nativeBody = nativeSlots.find(({ reg }) => reg.name === 'sidebar.right.pane.tab' && reg.key === nativeDefinition?.id)
+if (nativeDefinition?.kind !== 'dsh-soup:explorer' || !nativeBody || !nativeSlots.some(({ reg }) => reg.name === 'shell.overlay')) {
+  throw new Error('native mode must provide the file tree and the preview fallback')
+}
+if (documentListeners.click.length !== 1) throw new Error('native mode must leave the host expand action alone')
+if (nativeService.openResource !== nativeOpenResource || nativeService.openResourceIn !== nativeOpenResourceIn) {
+  throw new Error('native mode must leave the host resource opener alone')
+}
+resetHooks([])
+const nativePanel = nativeBody.renderFn({ useTabInfo: () => ({ tab: { visible: true } }), ...trackerProps })
+const panel = nativePanel.type(nativePanel.props)
+if (panel.props['data-dsh-soup-explorer'] !== '' || findAria(panel, 'explorer.closePanel')) {
+  throw new Error('native explorer layout belongs to the host')
+}
+resetHooks([])
+const nativeSettings = nativeSlots.find(({ reg }) => reg.id === 'dsh-soup-native-rightbar').renderFn()
+const nativeCheckbox = nativeSettings.children[0].children[0]
+if (!nativeCheckbox.props.checked || nativeCheckbox.props.disabled) throw new Error('native setting must reflect the saved mode')
+nativeCheckbox.props.onChange({ currentTarget: { checked: false } })
+if (preferences.get('dsh-soup.nativeRightbar') !== '0') throw new Error('switching back to the original mode must persist')
 delete globalThis.document
 
 // 渲染辅助：goalRender 返回 { type: GoalDock, props }，递归调用直到得到原生 DOM 元素树
@@ -277,6 +381,7 @@ if (!textarea6 || !textarea6.props.ref) throw new Error('edit textarea should us
 // 全量客户端源码（等价于旧单文件 main 的检查范围，不因拆分而削弱）。
 const clientSource = [
   'lib/client.main.js',
+  'lib/client/file-address.js',
   'lib/client/preview-renderers.js',
   'lib/client/speed-badge.js',
   'lib/client/goal-bar.js',
@@ -296,6 +401,11 @@ if (!clientSource.includes("rpc('speed-status'")) throw new Error('speed badge m
 if (!clientSource.includes("status.phase === 'waiting'")) throw new Error('speed badge must render the waiting phase')
 if (!stylesSource.includes('resize:none;overflow:hidden')) throw new Error('edit textarea must disable resize and scrollbar')
 if (!clientSource.includes('Math.max(64, input.scrollHeight)')) throw new Error('edit textarea must grow from scrollHeight')
+const closeLabelIndex = clientSource.indexOf("'aria-label': T('explorer.closePanel')")
+const closeHandlerSource = clientSource.slice(Math.max(0, closeLabelIndex - 500), closeLabelIndex)
+if (closeLabelIndex < 0 || !closeHandlerSource.includes('layout.closeRightbar()') || !closeHandlerSource.includes('setDetailsWidth(event.currentTarget, 0)')) {
+  throw new Error('explorer close button must close the rightbar and collapse its grid track')
+}
 
 // ---- 场景 7：多行 objective 不被截断（无 text-overflow:ellipsis）----
 resetHooks(defaultHooks())
@@ -432,6 +542,37 @@ if (clientSource.includes('dangerouslySetInnerHTML: { __html: ICON_CLOSE }')) th
 if (!clientSource.includes('expl-menu-ico')) throw new Error('context-menu refresh item must use the svg icon')
 if (!stylesSource.includes(".expl-btn{width:26px;height:26px;")) throw new Error('explorer header buttons must be 26px icon buttons')
 if (!stylesSource.includes('.dfv-btn{flex:none;display:inline-flex')) throw new Error('preview reload button must be flex icon+label')
+if (!clientSource.includes('var DETAILS_MIN = 300')) throw new Error('details width must use host contract minimum')
+if (!clientSource.includes('var DETAILS_MAX = 520')) throw new Error('details width must use host contract maximum')
+if (!clientSource.includes('var DETAILS_DEFAULT = 300')) throw new Error('details width must use host contract default')
+if (!clientSource.includes('widthRef.current = last')) throw new Error('details drag must adopt host width instead of resetting it')
+if (!clientSource.includes('if (last < DETAILS_MIN || last > DETAILS_MAX)')) throw new Error('rightbar width must clamp the official viewport-ratio default')
+if (!clientSource.includes('setFrameWidth(DETAILS_DEFAULT)')) throw new Error('rightbar width must initialize to the dsh-soup default')
+if (!clientSource.includes("slots.inject('rightbar'")) throw new Error('dsh-soup must replace the official rightbar occupant')
+if (!clientSource.includes("name: 'rightbar', priority: -1")) throw new Error('rightbar replacement must have lower priority than the official occupant')
+if (!clientSource.includes("slots.inject('rightbar'") || !clientSource.includes("create(PreviewOverlay)")) throw new Error('rightbar replacement must keep the blank-session preview overlay')
+if (!clientSource.includes('layout.openRightbar(presentation.track, presentation.fullscreen)')) throw new Error('rightbar toggle must use the adaptive 0.1.5 layout API')
+if (!clientSource.includes('layout.closeRightbar()')) throw new Error('rightbar close must use the 0.1.5 layout API')
+if (!clientSource.includes('[data-sidebar-right-expand]')) throw new Error('official rightbar expand button must be unified with dsh-soup')
+if (!clientSource.includes('stopImmediatePropagation')) throw new Error('official rightbar action must be intercepted')
+if (stylesSource.includes('data-sidebar-right-expand]{display:none')) {
+  throw new Error('official rightbar entry must always remain visible')
+}
+if (!clientSource.includes('rightbarPanelIsVisible(panel, width, height)')
+  || !clientSource.includes('// The official entry returns null')) {
+  throw new Error('official rightbar entry must toggle and repair stale expanded state')
+}
+if (!clientSource.includes("data-dsh-soup-fullscreen") || !clientSource.includes('rightbarPresentationForTarget')) {
+  throw new Error('narrow rightbar opening must use fullscreen presentation')
+}
+if (!clientSource.includes('syncRightbarEntryState') || !clientSource.includes('sidebarRightService.toggleExpanded()')) {
+  throw new Error('official rightbar expanded-state repair is missing')
+}
+if (!clientSource.includes('RightbarEntryFallback') || !clientSource.includes('data-sidebar-right-expand')) {
+  throw new Error('missing persistent fallback for an omitted official rightbar entry')
+}
+if (stylesSource.includes('[data-sidebar-right-expand-placeholder]{display:none!important;}')) throw new Error('official rightbar placeholder must remain available')
+if (clientSource.includes("id: 'dsh-soup-toggle'") || clientSource.includes("id: 'dsh-soup-hero-toggle'")) throw new Error('duplicate dsh-soup rightbar buttons must not be registered')
 if (!clientSource.includes("getAttribute('data-dsh-soup-preview') === '1'") || !stylesSource.includes('data-dsh-soup-preview="1"')) throw new Error('reading-mode css marker missing')
 if (!stylesSource.includes(".dfv-header{position:sticky;top:0;")) throw new Error('preview tabs/path header must stay sticky')
 if (!clientSource.includes("create('div', { className: 'dfv-header' }")) throw new Error('preview tabs/path header wrapper missing')

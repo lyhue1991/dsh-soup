@@ -2,8 +2,8 @@
 
 **dsh-soup**（npm: `@lyhue1991/dsh-soup`）是 DeepSeek Harness（DSH / dsh-desktop）的一个永久界面插件，给官方 UI 加四样"调料"，不重写、不遮蔽 DSH 数据层：
 
-- 🧅 **右侧文件树**（资源管理器）：DSH 原生右栏中的独立文件浏览标签，多选、右键菜单、拖拽移动、分块上传、自动刷新（目录签名探测）、沙箱围栏。
-- 🫚 **会话内文件预览**：会话区「文件」标签页，按扩展名分派渲染器（md 富文本 / html 沙箱 iframe / json / csv / pdf / notebook / 图片 / CodeMirror 代码高亮与编辑、⌘S 保存 + 5s 自动保存）。可识别的会话文件产物卡片也接入此预览。
+- 🧅 **右侧文件树**（资源管理器）：与左侧工作区并列的右列文件浏览器，多选、右键菜单、拖拽移动、分块上传、自动刷新（目录签名探测）、沙箱围栏。
+- 🫚 **会话内文件预览**：会话区「文件」标签页，按扩展名分派渲染器（md 富文本 / html 沙箱 iframe / json / csv / pdf / notebook / 图片 / CodeMirror 代码高亮与编辑、⌘S 保存 + 5s 自动保存）。会话内文件产物链接点击也接入此预览（官方 file 地址解析在 `lib/client/file-address.js`）。
 - 🧂 **速率徽标**：输入框上方实时 t/s 徽标，数据来自宿主 `llm/stream` 事件（近 2s 滑动窗口）。
 - 🧄 **多行 GoalBar**：复用原生 goal projection 与动作，仅放开为多行 + textarea 编辑（priority -1 遮蔽默认实现）。
 
@@ -20,12 +20,12 @@ lib/
 ├── codemirror-modules.js  CodeMirror 可选依赖注入
 ├── client/             浏览器半区模块（createXxx 工厂模式）
 │   ├── explorer-data.js   文件树数据层：加载/自动刷新/选择/拖拽/上传下载/重命名
-│   ├── explorer-view.js   文件树 UI：Row/Menu/Panel/SessionTracker
-│   ├── files-store.js     files tab 状态机：FIFO(≤5)/编辑草稿/自动保存
+│   ├── explorer-view.js   文件树 UI：Row/Menu/Panel/HeaderAction/宽度合同（300–520px）
+│   ├── files-store.js     files tab 状态机：FIFO(≤5)/编辑草稿/自动保存/官方 file 地址桥接
 │   ├── files-view.js      FilesView 子标签条 + 空会话兜底 PreviewOverlay
 │   ├── preview-renderers.js  按扩展名分派的渲染器 + CodeMirror 编辑器 + FileToolbar
 │   ├── html-preview.js    HTML 沙箱 iframe 预览（相对资源经宿主 RPC 安全读取）
-│   ├── file-card-bridge.js  从产物卡片识别文件路径
+│   ├── file-address.js    官方 file: 地址解析（纯函数）
 │   ├── file-icons.js      文件类型 SVG 图标
 │   ├── speed-badge.js     t/s 速率徽标（MutationObserver 定位 Deep diving 行）
 │   ├── goal-bar.js        多行 GoalBar
@@ -43,8 +43,7 @@ lib/
 
 ### 关键架构约定
 
-- **状态注入**：客户端共享 store（state/listeners/setState/subscribe）在 main 创建；跨模块一律经 `getState()`/`getActiveSessionId()` 访问器注入，避免初始化顺序耦合。模块尾部挂 `window.__DSH_SOUP_XXX__` 供 e2e 验证。
-- **原生右栏**：`sidebarRightTabs` 和 `sidebar.right.pane.tab` 注册 Soup 文件树。宿主管理布局与可见性，中央预览兜底通过 `shell.overlay` 挂载。
+- **状态注入**：客户端共享 store（state/listeners/setState/subscribe）在 main 创建；跨模块一律经 `getState()`/`getActiveSessionId()`/`getLayout()` 访问器注入，避免初始化顺序耦合。模块尾部挂 `window.__DSH_SOUP_XXX__` 供 e2e 验证。
 - **T/t 延迟绑定**：传给工厂的 T 是包装函数 `function (key, params) { return T(key, params) }`，保证 apply 生命周期内 locale 重绑定生效。
 - **永久插件桥接**：profile bundle 不经动态 runner，浏览器半区经同源 `fetch` 调宿主 `webServer` 路由，不用 `harness.handle`/`host.call`。
 - **安全边界**：宿主所有文件操作必须过 `createPathGuard`；markdown 走不可信安全渲染管线，html 进沙箱 iframe。
