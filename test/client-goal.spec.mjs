@@ -93,7 +93,7 @@ const ctx = {
   },
   sessions: { binding: () => ({ session: { projections: { faceOf: () => undefined } } }) },
   remote: { goals: { edit: () => Promise.resolve({ ok: true }), pause: () => Promise.resolve({ ok: true }), resume: () => Promise.resolve({ ok: true }), clear: () => Promise.resolve({ ok: true }) } },
-  timer: { interval: () => () => {} },
+  get: (name) => name === 'std:timer' ? { interval: () => () => {} } : undefined,
   // sidebarRight 属于动态提供服务；模拟宿主在 apply 后把它交给 soup，
   // 确保产物文件桥接不依赖一次性的反射轮询。
   inject: (names, callback) => {

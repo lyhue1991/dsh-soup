@@ -24,7 +24,6 @@ const persistedHeaders = new Map()
 const ctx = {
   effect: (fn) => { const d = fn(); return () => { if (d) d() } },
   on: (name, fn) => { if (name === 'llm/stream') streamListener = fn; return () => { if (name === 'llm/stream') streamListener = null } },
-  timer: { interval: () => () => {} },
   webServer: { register: (route) => {
     if (route.path === '/api/dsh-soup/dl') { dlCaptured = route.handler; return () => {} }
     if (route.path === '/api/dsh-soup/img') { imgCaptured = route.handler; return () => {} }
@@ -50,7 +49,9 @@ const ctx = {
   },
   get: (key) => key === 'sessionPersistence'
     ? { stat: async (id) => persistedHeaders.has(id) ? { header: { cwd: persistedHeaders.get(id) } } : undefined }
-    : undefined,
+    : key === 'std:timer'
+      ? { interval: () => () => {} }
+      : undefined,
 }
 apply(ctx)
 if (!captured) throw new Error('route not registered')
